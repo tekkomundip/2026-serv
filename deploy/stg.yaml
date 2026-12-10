@@ -1,3 +1,3 @@
-# Changed only by a promotion PR (Actions > promote > to: stg).
+# Changed only by a promotion PR (Actions > promote > to: stg). Empty = not deployed to stg yet.
 image:
-  tag: "ebdafe4439a2ca5a14ccad43caade153174f1ddf"
+  tag: ""
