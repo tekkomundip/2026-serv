@@ -1,0 +1,82 @@
+# Rollback = a pull request that puts back a version that ran in this environment before.
+# Default: the version before the current one. Same review and audit trail as a promotion.
+name: rollback
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Environment to roll back
+        type: choice
+        options: [stg, prod]
+        required: true
+      sha:
+        description: Full git sha to go back to (empty = the previous version)
+        type: string
+        required: false
+permissions:
+  contents: write
+  pull-requests: write
+  statuses: write
+  packages: read
+concurrency: deploy-${{ inputs.env }}
+jobs:
+  rollback:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - name: Versions
+        env:
+          ENV: ${{ inputs.env }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          cur=$(yq -r '.image.tag' deploy/$ENV.yaml)
+          tag=${SHA:-$(git log -p --format= -- deploy/$ENV.yaml | grep -oE '^\+\s*tag: "?[0-9a-f]{40}' \
+                       | grep -oE '[0-9a-f]{40}' | grep -vx "$cur" | head -1)}
+          [ -n "$tag" ] || { echo "::error::no earlier version of $ENV found"; exit 1; }
+          {
+            echo "TO=$ENV"; echo "KIND=rollback"; echo "TAG=$tag"; echo "CUR=$cur"
+            echo "TITLE=Roll back $ENV to ${tag::7}"
+          } >> "$GITHUB_ENV"
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Open the PR and run the gate on it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=${TAG}
+          [ "$tag" != "$CUR" ] || { echo "::notice::$TO already runs ${tag::7}"; exit 0; }
+          branch="$KIND/$TO-${tag::7}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          yq -i ".image.tag = \"$tag\"" deploy/$TO.yaml
+          git commit -qam "chore(deploy): $KIND ${tag::7} to $TO"
+          git push -qf origin "$branch"
+          head=$(git rev-parse HEAD)
+          url=$(gh pr list --head "$branch" --json url --jq '.[0].url')
+          if [ -z "$url" ]; then
+            url=$(gh pr create --base main --head "$branch" --title "$TITLE" --body "$(cat <<EOF
+          Requested by @$GITHUB_ACTOR in [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+
+          - Image: \`ghcr.io/${GITHUB_REPOSITORY,,}:$tag\`
+          - $TO now: \`${CUR:0:7}\` → after merge: \`${tag::7}\`
+          - Changes: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/${CUR:-$tag}...$tag
+
+          The **gate** check proves the image exists and that it is live and healthy one environment below
+          (or, for a rollback, that it ran in $TO before). Review, approve, merge: Argo CD deploys it.
+          EOF
+          )")
+          fi
+          echo "PR: $url" >> "$GITHUB_STEP_SUMMARY"
+          state=success; desc="promotion rules passed"
+          git fetch -q origin main
+          .github/scripts/gate.sh "$(git merge-base origin/main HEAD)" "$head" || { state=failure; desc="promotion rules failed, see the run"; }
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$head" -f state=$state -f context=gate -f description="$desc" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+          [ $state = success ]
