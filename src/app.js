@@ -8,7 +8,7 @@ export function createApp({ basePath, env, version, db }) {
 <title>hello · ${env}</title>
 <link rel="stylesheet" href="static/style.css"></head>
 <body><main>
-<h1>Hello from <code>${env}</code></h1>
+<h1>Hello from Serv-test <code>${env}</code></h1>
 <p>LABSE delivery platform sample. Push to main, promote with a pull request.</p>
 <p>Version <code>${version}</code></p>
 <p>${visits === null ? 'No database configured.' : `This page was opened <strong>${visits}</strong> times in ${env}.`}</p>
